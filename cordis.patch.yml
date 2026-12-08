@@ -1,0 +1,8 @@
+# dsh-fish-distance（鱼的距离）：把定时消息宿主插件挂到当前 profile。
+#
+# 设置页由同包的 client.js 注入到 Settings 的「鱼的距离」分区。
+# 宿主 API 只监听回环地址，配置写入也只接受本机请求。
+- insert:
+    - id: dsh-fish-distance
+      name: 'dsh-fish-distance'
+      config: {}

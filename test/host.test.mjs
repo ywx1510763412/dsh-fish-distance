@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+
+const home = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-fish-distance-test-'));
+process.env.DSH_HOME = home;
+
+const { apply } = await import('../lib/index.js');
+
+let capturedMessage;
+let routeConfig;
+let routeTest;
+let toolDefinition;
+
+const agent = {
+  session: { id: 'session-test', header: { cwd: 'C:/tmp' } },
+  followup(message) {
+    capturedMessage = message;
+  },
+};
+
+const toolCtx = {
+  tools: {
+    register(definition) {
+      toolDefinition = definition;
+      return () => {};
+    },
+  },
+};
+
+const ctx = {
+  logger: { info() {}, warn() {} },
+  effect(fn) {
+    fn();
+  },
+  get(name) {
+    if (name === 'connection') return undefined;
+    if (name === 'sessionTitle') return undefined;
+    if (name === 'sessionController') return undefined;
+    return undefined;
+  },
+  inject(_names, callback) {
+    callback(toolCtx);
+  },
+  agents: {
+    get() {
+      return undefined;
+    },
+    roots() {
+      return [agent];
+    },
+  },
+  sessions: {
+    async flush() {
+      return true;
+    },
+  },
+  webServer: {
+    register(route) {
+      if (route.path === '/dsh-fish-distance/api/config') routeConfig = route.handler;
+      if (route.path === '/dsh-fish-distance/api/test') routeTest = route.handler;
+      return () => {};
+    },
+  },
+};
+
+function request(method, body) {
+  const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
+  req.method = method;
+  req.url = '/';
+  req.headers = { host: '127.0.0.1:1234' };
+  return req;
+}
+
+function response() {
+  return {
+    statusCode: 0,
+    headers: {},
+    headersSent: false,
+    setHeader(key, value) {
+      this.headers[key.toLowerCase()] = value;
+    },
+    end(body) {
+      this.body = body;
+      this.headersSent = true;
+    },
+  };
+}
+
+apply(ctx);
+await new Promise((resolve) => setTimeout(resolve, 100));
+assert.ok(routeConfig, 'config route registered');
+assert.ok(routeTest, 'test route registered');
+assert.ok(toolDefinition, 'skip tool registered');
+assert.equal(toolDefinition.name, 'dsh_reminder_skip');
+
+{
+  const res = response();
+  await routeConfig(request('GET'), res);
+  assert.equal(res.statusCode, 200);
+  const body = JSON.parse(res.body);
+  assert.equal(body.ok, true);
+  assert.equal(body.config.enabled, false);
+  assert.ok(body.status);
+}
+
+{
+  const res = response();
+  await routeConfig(request('PUT', {
+    config: {
+      enabled: true,
+      weatherEnabled: false,
+      dailyTimes: [],
+      contents: ['测试内容'],
+      cooldownMinutes: 0,
+      modelDecides: false,
+      restDays: [0],
+      schedule: {
+        wake: { enabled: true, time: '09:00' },
+        offWork: { enabled: false, time: '18:00' },
+        rest: { enabled: false, time: '23:00' },
+      },
+    },
+  }), res);
+  assert.equal(res.statusCode, 200, res.body);
+  const body = JSON.parse(res.body);
+  assert.equal(body.config.enabled, true);
+  assert.equal(body.config.contents[0], '测试内容');
+  assert.equal(body.config.weatherEnabled, false);
+}
+
+{
+  const res = response();
+  await routeTest(request('POST', {}), res);
+  assert.equal(res.statusCode, 200, res.body);
+  const body = JSON.parse(res.body);
+  assert.equal(body.ok, true);
+  assert.equal(body.sessionId, 'session-test');
+  assert.ok(capturedMessage);
+  assert.equal(capturedMessage.role, 'user');
+  assert.equal(capturedMessage.source.kind, 'schedule');
+  assert.ok(capturedMessage.content[0].text.includes('[鱼的距离]'));
+  assert.ok(capturedMessage.content[0].text.includes('测试内容'));
+  assert.ok(capturedMessage.content[0].text.includes('测试消息'));
+}
+
+{
+  const configFile = path.join(home, 'dsh-fish-distance.json');
+  const saved = JSON.parse(await fs.readFile(configFile, 'utf8'));
+  assert.equal(saved.config.enabled, true);
+  assert.equal(saved.config.weatherEnabled, false);
+}
+
+await fs.rm(home, { recursive: true, force: true });
+console.log('host tests passed');
