@@ -132,6 +132,62 @@ assert.equal(toolDefinition.name, 'dsh_reminder_skip');
 }
 
 {
+  // A configured target that is not live must fail loudly instead of falling
+  // back to another conversation.
+  const res = response();
+  await routeConfig(request('PUT', {
+    config: {
+      enabled: true,
+      weatherEnabled: false,
+      dailyTimes: [],
+      contents: ['测试内容'],
+      cooldownMinutes: 0,
+      modelDecides: false,
+      restDays: [0],
+      targetSessionId: 'session-missing',
+      schedule: {
+        wake: { enabled: true, time: '09:00' },
+        offWork: { enabled: false, time: '18:00' },
+        rest: { enabled: false, time: '23:00' },
+      },
+    },
+  }), res);
+  assert.equal(res.statusCode, 200, res.body);
+}
+
+{
+  const res = response();
+  await routeTest(request('POST', {}), res);
+  assert.equal(res.statusCode, 409, res.body);
+  const body = JSON.parse(res.body);
+  assert.equal(body.ok, false);
+  assert.ok(body.error.includes('目标会话不可用'), body.error);
+}
+
+{
+  // Clear the target so the remaining test exercises the automatic mode.
+  const res = response();
+  await routeConfig(request('PUT', {
+    config: {
+      enabled: true,
+      weatherEnabled: false,
+      dailyTimes: [],
+      contents: ['测试内容'],
+      cooldownMinutes: 0,
+      modelDecides: false,
+      restDays: [0],
+      targetSessionId: '',
+      schedule: {
+        wake: { enabled: true, time: '09:00' },
+        offWork: { enabled: false, time: '18:00' },
+        rest: { enabled: false, time: '23:00' },
+      },
+    },
+  }), res);
+  assert.equal(res.statusCode, 200, res.body);
+}
+
+{
   const res = response();
   await routeTest(request('POST', {}), res);
   assert.equal(res.statusCode, 200, res.body);
@@ -151,6 +207,9 @@ assert.equal(toolDefinition.name, 'dsh_reminder_skip');
   const saved = JSON.parse(await fs.readFile(configFile, 'utf8'));
   assert.equal(saved.config.enabled, true);
   assert.equal(saved.config.weatherEnabled, false);
+  // Atomic writes keep the previous good copy as .bak.
+  const backup = JSON.parse(await fs.readFile(`${configFile}.bak`, 'utf8'));
+  assert.ok(backup.config, 'backup config exists');
 }
 
 await fs.rm(home, { recursive: true, force: true });

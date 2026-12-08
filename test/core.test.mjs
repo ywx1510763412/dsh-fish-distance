@@ -8,6 +8,9 @@ import {
   chooseContent,
   buildPrompt,
   dayKey,
+  splitCityHint,
+  pickGeocodePlace,
+  describePlace,
 } from '../lib/core.js';
 
 const now = new Date(2026, 11, 8, 9, 3, 0); // Tuesday 2026-12-08 09:03
@@ -89,4 +92,49 @@ const now = new Date(2026, 11, 8, 9, 3, 0); // Tuesday 2026-12-08 09:03
 }
 
 assert.equal(dayKey(now), '2026-12-08');
+
+{
+  assert.deepEqual(splitCityHint('平阳,浙江'), { name: '平阳', hints: ['浙江'] });
+  assert.deepEqual(splitCityHint(' 温州市 '), { name: '温州市', hints: [] });
+  assert.deepEqual(splitCityHint('平阳、浙江'), { name: '平阳', hints: ['浙江'] });
+  assert.deepEqual(splitCityHint(''), { name: '', hints: [] });
+}
+
+{
+  const places = [
+    { name: '平阳', admin1: '黑龙江', admin2: '齐齐哈尔', latitude: 47.1, longitude: 123.5 },
+    { name: '平阳', admin1: '浙江', admin2: '温州', latitude: 27.6, longitude: 120.5 },
+  ];
+  const ambiguous = pickGeocodePlace(places, []);
+  assert.equal(ambiguous.place, undefined);
+  assert.equal(ambiguous.ambiguous, true);
+  assert.equal(ambiguous.candidates.length, 2);
+
+  const hinted = pickGeocodePlace(places, ['浙江']);
+  assert.equal(hinted.place?.admin1, '浙江');
+
+  const missing = pickGeocodePlace(places, ['福建']);
+  assert.equal(missing.place, undefined);
+  assert.equal(missing.noMatch, true);
+
+  const empty = pickGeocodePlace([], []);
+  assert.equal(empty.place, undefined);
+  assert.equal(empty.candidates.length, 0);
+
+  // A populated city dominates villages with the same name.
+  const shanghai = pickGeocodePlace([
+    { name: '上海', admin1: '上海市', population: 24_870_000, latitude: 31.2, longitude: 121.5 },
+    { name: '上海', admin1: '浙江', admin2: '绍兴市', latitude: 29.9, longitude: 120.5 },
+  ], []);
+  assert.equal(shanghai.place?.admin1, '上海市');
+  assert.equal(shanghai.ambiguous, false);
+}
+
+{
+  assert.equal(describePlace({ name: '温州市', admin1: '浙江' }), '温州市·浙江');
+  assert.equal(describePlace({ name: '平阳', admin1: '浙江', admin2: '温州' }), '平阳·温州·浙江');
+  assert.equal(describePlace({ name: '温州市', admin1: '浙江', admin2: '浙江' }), '温州市·浙江');
+  assert.equal(describePlace(null), '');
+}
+
 console.log('core tests passed');
