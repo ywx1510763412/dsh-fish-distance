@@ -3,6 +3,7 @@ import {
   defaultConfig,
   defaultState,
   normalizeConfig,
+  normalizeState,
   dueEvents,
   upcomingEvents,
   chooseContent,
@@ -12,6 +13,7 @@ import {
   pickGeocodePlace,
   describePlace,
   ensureRandomPick,
+  appendHistory,
 } from '../lib/core.js';
 
 const now = new Date(2026, 11, 8, 9, 3, 0); // Tuesday 2026-12-08 09:03
@@ -28,7 +30,7 @@ const now = new Date(2026, 11, 8, 9, 3, 0); // Tuesday 2026-12-08 09:03
   });
   const state = defaultState();
   const due = dueEvents(config, state, now);
-  assert.deepEqual(due.map((event) => event.key), ['daily:09:00', 'wake']);
+  assert.deepEqual(due.map((event) => event.key), ['daily:09:00', 'schedule:wake']);
 }
 
 {
@@ -37,6 +39,68 @@ const now = new Date(2026, 11, 8, 9, 3, 0); // Tuesday 2026-12-08 09:03
   const events = upcomingEvents(config, state, now, 5);
   assert.ok(events.length > 0);
   assert.ok(events.some((event) => event.type === 'random'));
+}
+
+{
+  // Old three-row schedule objects migrate to the editable list.
+  const config = normalizeConfig({
+    schedule: {
+      wake: { enabled: true, time: '08:30' },
+      offWork: { enabled: false, time: '17:30' },
+      rest: { enabled: true, time: '22:30' },
+    },
+  });
+  assert.equal(config.scheduleItems.length, 3);
+  assert.deepEqual(config.scheduleItems.map((item) => item.id), ['wake', 'offWork', 'rest']);
+  assert.equal(config.scheduleItems[0].time, '08:30');
+  assert.equal(config.scheduleItems[1].enabled, false);
+}
+
+{
+  // Custom rows keep their id/label/order; duplicate ids are disambiguated.
+  const config = normalizeConfig({
+    scheduleItems: [
+      { id: 'wake', label: '起床', time: '08:00', enabled: true },
+      { id: 'wake', label: '午休', time: '13:00', enabled: true },
+      { id: 'custom-1', label: '遛狗', time: '19:00', enabled: false },
+    ],
+  });
+  assert.equal(config.scheduleItems.length, 3);
+  assert.notEqual(config.scheduleItems[0].id, config.scheduleItems[1].id);
+  assert.equal(config.scheduleItems[1].label, '午休');
+  assert.equal(config.scheduleItems[2].label, '遛狗');
+}
+
+{
+  // Fixed-time events can be caught up inside the configured window.
+  const config = normalizeConfig({
+    dailyTimes: ['09:00'],
+    catchUpMinutes: 30,
+    scheduleItems: [],
+  });
+  const state = defaultState();
+  const late = dueEvents(config, state, new Date(2026, 11, 8, 9, 20, 0));
+  assert.equal(late.length, 1);
+  assert.equal(late[0].late, true);
+  const tooLate = dueEvents(config, state, new Date(2026, 11, 8, 9, 40, 0));
+  assert.equal(tooLate.length, 0);
+}
+
+{
+  // History is normalized, newest-first, and capped.
+  const state = defaultState();
+  appendHistory(state, { status: 'sent', reason: '起床', target: 's1', content: '早安' }, 1000);
+  appendHistory(state, { status: 'failed', reason: '下班', error: '目标不可用' }, 2000);
+  assert.equal(state.history.length, 2);
+  assert.equal(state.history[0].status, 'failed');
+  assert.equal(state.history[1].status, 'sent');
+  for (let i = 0; i < 120; i += 1) {
+    appendHistory(state, { status: 'sent', reason: 'x' }, 3000 + i);
+  }
+  assert.equal(state.history.length, 100);
+  const normalized = normalizeState({ history: [{ at: 1, status: 'bad' }, { at: 2, status: 'sent', reason: 'ok' }] });
+  assert.equal(normalized.history.length, 1);
+  assert.equal(normalized.history[0].reason, 'ok');
 }
 
 {
