@@ -11,6 +11,7 @@ import {
   splitCityHint,
   pickGeocodePlace,
   describePlace,
+  ensureRandomPick,
 } from '../lib/core.js';
 
 const now = new Date(2026, 11, 8, 9, 3, 0); // Tuesday 2026-12-08 09:03
@@ -36,6 +37,58 @@ const now = new Date(2026, 11, 8, 9, 3, 0); // Tuesday 2026-12-08 09:03
   const events = upcomingEvents(config, state, now, 5);
   assert.ok(events.length > 0);
   assert.ok(events.some((event) => event.type === 'random'));
+}
+
+{
+  // First calculation of the day is also anchored after "now", so a late
+  // start never picks an already-past time.
+  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  const state = defaultState();
+  const late = new Date(2026, 11, 8, 13, 0, 0);
+  assert.equal(ensureRandomPick(config, state, late, 0), '13:01');
+}
+
+{
+  // A saved pick that was missed while DSH was closed is replaced by a future
+  // pick later the same day.
+  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  const state = defaultState();
+  state.random = { date: '2026-12-08', time: '09:00' };
+  const late = new Date(2026, 11, 8, 13, 0, 0);
+  const picked = ensureRandomPick(config, state, late, 0);
+  assert.equal(picked, '13:01');
+  assert.equal(state.random.time, '13:01');
+  assert.equal(dueEvents(config, state, late).some((event) => event.type === 'random'), false);
+}
+
+{
+  // Within the 5-minute grace window the saved pick is kept so it can fire.
+  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  const state = defaultState();
+  state.random = { date: '2026-12-08', time: '09:00' };
+  const close = new Date(2026, 11, 8, 9, 3, 0);
+  assert.equal(ensureRandomPick(config, state, close, 0), '09:00');
+  assert.equal(dueEvents(config, state, close).some((event) => event.type === 'random'), true);
+}
+
+{
+  // Once delivered, a past random pick is not replaced.
+  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  const state = defaultState();
+  state.random = { date: '2026-12-08', time: '09:00' };
+  state.fired = { date: '2026-12-08', keys: ['random'] };
+  const late = new Date(2026, 11, 8, 13, 0, 0);
+  assert.equal(ensureRandomPick(config, state, late, 0), '09:00');
+}
+
+{
+  // No remaining window: skip today instead of producing an invalid time.
+  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  const state = defaultState();
+  state.random = { date: '2026-12-08', time: '09:00' };
+  const endOfDay = new Date(2026, 11, 8, 23, 59, 0);
+  assert.equal(ensureRandomPick(config, state, endOfDay, 0), null);
+  assert.equal(state.random.time, null);
 }
 
 {
