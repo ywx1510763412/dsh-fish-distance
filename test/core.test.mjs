@@ -12,7 +12,8 @@ import {
   splitCityHint,
   pickGeocodePlace,
   describePlace,
-  ensureRandomPick,
+  ensureRandomPlan,
+  plannedRandomCount,
   appendHistory,
 } from '../lib/core.js';
 
@@ -34,7 +35,7 @@ const now = new Date(2026, 11, 8, 9, 3, 0); // Tuesday 2026-12-08 09:03
 }
 
 {
-  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  const config = normalizeConfig({});
   const state = defaultState();
   const events = upcomingEvents(config, state, now, 5);
   assert.ok(events.length > 0);
@@ -104,55 +105,125 @@ const now = new Date(2026, 11, 8, 9, 3, 0); // Tuesday 2026-12-08 09:03
 }
 
 {
-  // First calculation of the day is also anchored after "now", so a late
-  // start never picks an already-past time.
-  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  // Multiple enabled ranges, each with a draw count, are interleaved and then
+  // cut by the daily total cap. Times must be unique.
+  const config = normalizeConfig({
+    scheduleItems: [],
+    randomWindows: [
+      { id: 'a', start: '09:00', end: '09:10', draws: 3, enabled: true },
+      { id: 'b', start: '14:00', end: '14:10', draws: 2, enabled: true },
+    ],
+    randomDailyLimitEnabled: true,
+    randomDailyLimit: 3,
+  });
+  assert.equal(plannedRandomCount(config), 3);
   const state = defaultState();
-  const late = new Date(2026, 11, 8, 13, 0, 0);
-  assert.equal(ensureRandomPick(config, state, late, 0), '13:01');
+  const times = ensureRandomPlan(config, state, new Date(2026, 11, 8, 0, 30, 0), () => 0);
+  assert.equal(times.length, 3);
+  assert.equal(new Set(times).size, 3);
+  assert.deepEqual(times, ['09:00', '09:01', '14:00']);
 }
 
 {
-  // A saved pick that was missed while DSH was closed is replaced by a future
-  // pick later the same day.
-  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  // The daily cap is optional; disabling it uses the sum of per-range draws.
+  const config = normalizeConfig({
+    scheduleItems: [],
+    randomWindows: [
+      { id: 'a', start: '09:00', end: '10:00', draws: 2, enabled: true },
+      { id: 'b', start: '14:00', end: '15:00', draws: 2, enabled: true },
+    ],
+    randomDailyLimitEnabled: false,
+  });
+  assert.equal(plannedRandomCount(config), 4);
+}
+
+{
+  // A plan reset after a config save still respects draws already delivered
+  // today and does not reuse an already-sent minute.
+  const config = normalizeConfig({
+    scheduleItems: [],
+    randomWindows: [{ start: '00:00', end: '23:59', draws: 3 }],
+    randomDailyLimitEnabled: true,
+    randomDailyLimit: 3,
+  });
   const state = defaultState();
-  state.random = { date: '2026-12-08', time: '09:00' };
+  state.fired = { date: '2026-12-08', keys: ['random:09:00'] };
+  const times = ensureRandomPlan(config, state, new Date(2026, 11, 8, 10, 0, 0), () => 0);
+  assert.equal(times.length, 2);
+  assert.ok(!times.includes('09:00'));
+}
+
+{
+  // A tiny range fills only its available unique minutes.
+  const config = normalizeConfig({
+    scheduleItems: [],
+    randomWindows: [{ id: 'tiny', start: '09:00', end: '09:02', draws: 8, enabled: true }],
+    randomDailyLimitEnabled: false,
+  });
+  const state = defaultState();
+  const times = ensureRandomPlan(config, state, new Date(2026, 11, 8, 0, 30, 0), () => 0);
+  assert.deepEqual(times, ['09:00', '09:01', '09:02']);
+}
+
+{
+  // First calculation of the day is anchored after "now", so a late start
+  // never picks an already-past time.
+  const config = normalizeConfig({ scheduleItems: [], randomWindows: [{ start: '00:00', end: '23:59', draws: 1 }] });
+  const state = defaultState();
   const late = new Date(2026, 11, 8, 13, 0, 0);
-  const picked = ensureRandomPick(config, state, late, 0);
-  assert.equal(picked, '13:01');
-  assert.equal(state.random.time, '13:01');
+  assert.deepEqual(ensureRandomPlan(config, state, late, () => 0), ['13:01']);
+}
+
+{
+  // A saved plan entry missed while DSH was closed is replaced by a future time.
+  const config = normalizeConfig({ scheduleItems: [], randomWindows: [{ start: '00:00', end: '23:59', draws: 1 }] });
+  const state = defaultState();
+  state.randomPlan = { date: '2026-12-08', times: ['09:00'] };
+  const late = new Date(2026, 11, 8, 13, 0, 0);
+  assert.deepEqual(ensureRandomPlan(config, state, late, () => 0), ['13:01']);
   assert.equal(dueEvents(config, state, late).some((event) => event.type === 'random'), false);
 }
 
 {
-  // Within the 5-minute grace window the saved pick is kept so it can fire.
-  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  // Within the 5-minute grace window the saved plan entry is kept so it can fire.
+  const config = normalizeConfig({ scheduleItems: [], randomWindows: [{ start: '00:00', end: '23:59', draws: 1 }] });
   const state = defaultState();
-  state.random = { date: '2026-12-08', time: '09:00' };
+  state.randomPlan = { date: '2026-12-08', times: ['09:00'] };
   const close = new Date(2026, 11, 8, 9, 3, 0);
-  assert.equal(ensureRandomPick(config, state, close, 0), '09:00');
+  assert.deepEqual(ensureRandomPlan(config, state, close, () => 0), ['09:00']);
   assert.equal(dueEvents(config, state, close).some((event) => event.type === 'random'), true);
 }
 
 {
-  // Once delivered, a past random pick is not replaced.
-  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  // Once delivered, a past plan entry is not replaced.
+  const config = normalizeConfig({ scheduleItems: [], randomWindows: [{ start: '00:00', end: '23:59', draws: 1 }] });
   const state = defaultState();
-  state.random = { date: '2026-12-08', time: '09:00' };
-  state.fired = { date: '2026-12-08', keys: ['random'] };
+  state.randomPlan = { date: '2026-12-08', times: ['09:00'] };
+  state.fired = { date: '2026-12-08', keys: ['random:09:00'] };
   const late = new Date(2026, 11, 8, 13, 0, 0);
-  assert.equal(ensureRandomPick(config, state, late, 0), '09:00');
+  assert.deepEqual(ensureRandomPlan(config, state, late, () => 0), ['09:00']);
 }
 
 {
-  // No remaining window: skip today instead of producing an invalid time.
-  const config = normalizeConfig({ dailyTimes: [], randomWindowStart: '00:00', randomWindowEnd: '23:59' });
+  // No remaining window: drop the unfired entry instead of producing an invalid time.
+  const config = normalizeConfig({ scheduleItems: [], randomWindows: [{ start: '00:00', end: '23:59', draws: 1 }] });
   const state = defaultState();
-  state.random = { date: '2026-12-08', time: '09:00' };
+  state.randomPlan = { date: '2026-12-08', times: ['09:00'] };
   const endOfDay = new Date(2026, 11, 8, 23, 59, 0);
-  assert.equal(ensureRandomPick(config, state, endOfDay, 0), null);
-  assert.equal(state.random.time, null);
+  assert.deepEqual(ensureRandomPlan(config, state, endOfDay, () => 0), []);
+}
+
+{
+  // Old single-window config and old state migrate without losing the fired key.
+  const config = normalizeConfig({ randomWindowStart: '08:00', randomWindowEnd: '10:00' });
+  assert.equal(config.randomWindows.length, 1);
+  assert.equal(config.randomWindows[0].start, '08:00');
+  const state = normalizeState({
+    random: { date: '2026-12-08', time: '09:00' },
+    fired: { date: '2026-12-08', keys: ['random'] },
+  });
+  assert.deepEqual(state.randomPlan, { date: '2026-12-08', times: ['09:00'] });
+  assert.deepEqual(state.fired.keys, ['random:09:00']);
 }
 
 {

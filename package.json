@@ -1,6 +1,6 @@
 {
   "name": "dsh-fish-distance",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "鱼的距离：DSH 定时主动消息（固定/随机时间、天气、作息、休息日、内容列表、冷却与模型自主决定）",
   "type": "module",
   "main": "lib/index.js",
