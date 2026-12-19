@@ -203,6 +203,82 @@ assert.equal(toolDefinition.name, 'dsh_reminder_skip');
 }
 
 {
+  // Bridge mode: deliver into the bridge's current QQ session instead of
+  // calling agent.followup directly, and follow the session id it reports.
+  const originalFetch = globalThis.fetch;
+  let captured = null;
+  globalThis.fetch = async (url, init) => {
+    captured = { url: String(url), init };
+    return { ok: true, status: 200, json: async () => ({ ok: true, sessionId: 'session-bridge', queued: true }) };
+  };
+  try {
+    const putRes = response();
+    await routeConfig(request('PUT', {
+      config: {
+        enabled: true,
+        weatherEnabled: false,
+        dailyTimes: [],
+        contents: ['测试内容'],
+        cooldownMinutes: 0,
+        modelDecides: false,
+        restDays: [0],
+        targetSessionId: 'session-bridge-old',
+        bridgeUrl: 'http://127.0.0.1:3100/',
+        bridgeToken: 'secret-token',
+        schedule: {
+          wake: { enabled: true, time: '09:00' },
+          offWork: { enabled: false, time: '18:00' },
+          rest: { enabled: false, time: '23:00' },
+        },
+      },
+    }), putRes);
+    assert.equal(putRes.statusCode, 200, putRes.body);
+    const saved = JSON.parse(putRes.body);
+    assert.equal(saved.config.bridgeUrl, 'http://127.0.0.1:3100/');
+    assert.equal(saved.config.bridgeToken, 'secret-token');
+
+    const testRes = response();
+    await routeTest(request('POST', {}), testRes);
+    assert.equal(testRes.statusCode, 200, testRes.body);
+    const body = JSON.parse(testRes.body);
+    assert.equal(body.ok, true);
+    assert.equal(body.sessionId, 'session-bridge');
+    assert.ok(body.targetTitle.includes('SurfCore 桥接'));
+    assert.ok(captured, 'bridge was called');
+    assert.equal(captured.url, 'http://127.0.0.1:3100/api/fish-distance/wake');
+    assert.equal(captured.init.method, 'POST');
+    assert.equal(captured.init.headers['x-console-token'], 'secret-token');
+    const sent = JSON.parse(captured.init.body);
+    assert.equal(sent.sessionId, 'session-bridge-old');
+    assert.equal(sent.test, true);
+    assert.ok(sent.prompt.includes('[鱼的距离 · 到点提醒]'));
+    assert.ok(sent.prompt.includes('测试消息'));
+    assert.ok(!sent.prompt.includes('要发给主人的消息：'));
+
+    const after = response();
+    await routeConfig(request('GET'), after);
+    const cfgNow = JSON.parse(after.body);
+    assert.equal(cfgNow.config.targetSessionId, 'session-bridge', 'plugin follows the session reported by the bridge');
+
+    // A refusal from the bridge is surfaced as an error, not swallowed.
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 503,
+      json: async () => ({ ok: false, code: 'BUSY', error: 'QQ 会话正在处理上一轮，请稍后重试' }),
+    });
+    const failedRes = response();
+    await routeTest(request('POST', {}), failedRes);
+    assert.equal(failedRes.statusCode, 409);
+    const failed = JSON.parse(failedRes.body);
+    assert.equal(failed.ok, false);
+    assert.ok(failed.error.includes('桥接到 QQ 会话失败'));
+    assert.ok(failed.error.includes('正在处理上一轮'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+{
   const configFile = path.join(home, 'dsh-fish-distance.json');
   const saved = JSON.parse(await fs.readFile(configFile, 'utf8'));
   assert.equal(saved.config.enabled, true);

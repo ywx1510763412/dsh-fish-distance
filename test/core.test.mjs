@@ -8,6 +8,7 @@ import {
   upcomingEvents,
   chooseContent,
   buildPrompt,
+  buildBridgePrompt,
   dayKey,
   splitCityHint,
   pickGeocodePlace,
@@ -323,6 +324,58 @@ assert.equal(dayKey(now), '2026-12-08');
   assert.equal(describePlace({ name: '平阳', admin1: '浙江', admin2: '温州' }), '平阳·温州·浙江');
   assert.equal(describePlace({ name: '温州市', admin1: '浙江', admin2: '浙江' }), '温州市·浙江');
   assert.equal(describePlace(null), '');
+}
+
+{
+  // SurfCore bridge delivery is optional and off by default.
+  const d = defaultConfig();
+  assert.equal(d.bridgeUrl, '');
+  assert.equal(d.bridgeToken, '');
+  const c = normalizeConfig({ bridgeUrl: ' http://127.0.0.1:3100 ', bridgeToken: ' abc ' });
+  assert.equal(c.bridgeUrl, 'http://127.0.0.1:3100');
+  assert.equal(c.bridgeToken, 'abc');
+}
+
+{
+  // Bridge prompt wakes her own QQ session: no "output the message directly",
+  // no invented weather, and she decides through her own tools.
+  const config = normalizeConfig({
+    weatherEnabled: true,
+    weatherCity: '温州市',
+    dailyTimes: [],
+    scheduleItems: [],
+    restDays: [6],
+    modelDecides: false,
+  });
+  const state = defaultState();
+  const events = [{ key: 'schedule:wake', type: 'schedule', scheduleId: 'wake', label: '起床', time: '09:00', dateLabel: '今天' }];
+  const base = { config, state, events, weather: { ok: false }, content: { list: [], text: '早安' }, now, test: false };
+  const prompt = buildBridgePrompt(base);
+  assert.ok(prompt.includes('[鱼的距离 · 到点提醒]'));
+  assert.ok(prompt.includes('不是主人刚刚发来的消息'));
+  assert.ok(prompt.includes('不要提下雨、降温、气温这类具体天气'));
+  assert.ok(prompt.includes('起床时间'));
+  assert.ok(prompt.includes('本次的建议内容：早安'));
+  assert.ok(prompt.includes('qq_send_message'));
+  assert.ok(prompt.includes('不要直接输出正文当消息'));
+  assert.ok(prompt.includes('不要提到“定时提醒”或插件'));
+  assert.ok(prompt.includes('请现在主动给主人发一条消息，别跳过。'));
+  assert.ok(!prompt.includes('今日天气（真实数据'));
+
+  const withWeather = buildBridgePrompt({ ...base, weather: { ok: true, text: '阵雨 11°C' } });
+  assert.ok(withWeather.includes('今日天气（真实数据，可自然引用）：阵雨 11°C'));
+
+  const testPrompt = buildBridgePrompt({ ...base, test: true });
+  assert.ok(testPrompt.includes('这是一条测试消息'));
+  assert.ok(testPrompt.includes('请现在主动给主人发一条消息'));
+
+  const restNow = new Date(2026, 11, 12, 9, 0, 0); // Saturday, a rest day
+  const restPrompt = buildBridgePrompt({ ...base, now: restNow });
+  assert.ok(restPrompt.includes('今天是主人的休息日'));
+  assert.ok(restPrompt.includes('dsh_reminder_skip'));
+
+  const noWeather = buildBridgePrompt({ ...base, config: { ...config, weatherEnabled: false } });
+  assert.ok(noWeather.includes('未开启天气获取'));
 }
 
 console.log('core tests passed');
